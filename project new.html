@@ -1,0 +1,200 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <title>Cyber Threat Intelligence Dashboard</title>
+  <link rel="stylesheet" href="https://unpkg.com/leaflet/dist/leaflet.css" />
+  <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+  <style>
+    body { margin: 0; font-family: Arial, sans-serif; background: #0a0f1f; color: #fff; }
+    header { background: #111; padding: 15px; text-align: center; border-bottom: 2px solid #00ffcc; }
+    h1 { margin: 0; color: #00ffcc; }
+    .container { display: grid; grid-template-columns: 2fr 1fr; gap: 20px; padding: 20px; }
+    #map { height: 500px; border: 2px solid #00ffcc; border-radius: 10px; }
+    table { width: 100%; border-collapse: collapse; background: #111; margin-bottom: 15px; }
+    th, td { border: 1px solid #333; padding: 6px; text-align: center; }
+    th { background: #00ffcc; color: #000; }
+    td { font-size: 13px; }
+    .stats, .charts { background: #111; padding: 10px; border: 1px solid #00ffcc; border-radius: 8px; margin-bottom: 10px; }
+    canvas { background: #111; border-radius: 8px; padding: 5px; }
+    .filters { margin-bottom: 10px; }
+    select, input, button { padding: 5px; margin-right: 5px; border-radius: 4px; border: none; }
+    button { cursor: pointer; background: #00ffcc; color: #000; }
+    .glow { text-shadow: 0 0 5px #00ffcc, 0 0 10px #00ffcc; }
+    #systemStatus { font-size: 12px; color: #aaa; margin-top: 5px; }
+    #cveModal { position: fixed; top: 20%; left: 50%; transform: translateX(-50%); background: #111; padding: 20px; border: 2px solid #00ffcc; border-radius: 8px; display: none; width: 400px; z-index: 1000; }
+    #cveModal h3 { margin-top: 0; color: #00ffcc; }
+    #cveModal button { margin-top: 10px; }
+  </style>
+</head>
+<body>
+  <header>
+    <h1 class="glow">🌍 Cyber Threat Intelligence Dashboard</h1>
+    <div id="systemStatus">Last update: <span id="lastUpdate">-</span></div>
+  </header>
+
+  <div class="container">
+    <div>
+      <div id="map"></div>
+      <button onclick="toggleMap()">🌐 Toggle Satellite View</button>
+    </div>
+    <div>
+      <h2>📌 Latest CVEs</h2>
+      <div class="filters">
+        <input type="text" id="searchBox" placeholder="Search CVE ID...">
+        <select id="severityFilter">
+          <option value="ALL">All Severities</option>
+          <option value="CRITICAL">Critical</option>
+          <option value="HIGH">High</option>
+          <option value="MEDIUM">Medium</option>
+          <option value="LOW">Low</option>
+        </select>
+      </div>
+      <table id="attackTable">
+        <thead>
+          <tr>
+            <th>Source</th>
+            <th>ID</th>
+            <th>Description</th>
+            <th>Severity</th>
+            <th>Date</th>
+          </tr>
+        </thead>
+        <tbody></tbody>
+      </table>
+
+      <h4>Recent CVEs</h4>
+      <ul id="recentCves" class="list-group"></ul>
+    </div>
+
+    <div class="stats">
+      <h3>📊 CVE Stats</h3>
+      <p>Total CVEs: <span id="totalAttacks">0</span></p>
+      <p>Critical %: <span id="criticalPercent">0%</span></p>
+      <p>Latest CVE: <span id="topTarget">N/A</span></p>
+    </div>
+
+    <div class="charts">
+      <canvas id="cveSeverityChart" height="150"></canvas>
+    </div>
+  </div>
+
+  <!-- CVE Modal -->
+  <div id="cveModal">
+    <h3>CVE Details</h3>
+    <p><b>ID:</b> <span id="modalId"></span></p>
+    <p><b>Description:</b> <span id="modalDesc"></span></p>
+    <p><b>Severity:</b> <span id="modalSeverity"></span></p>
+    <p><b>Published:</b> <span id="modalDate"></span></p>
+    <button onclick="closeModal()">Close</button>
+  </div>
+
+  <script src="https://unpkg.com/leaflet/dist/leaflet.js"></script>
+  <script>
+    // ================= MAP =================
+    const map = L.map('map').setView([20, 0], 2);
+    const darkLayer = L.tileLayer('https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png', {
+      subdomains: 'abcd', maxZoom: 19
+    }).addTo(map);
+    const satLayer = L.tileLayer('https://{s}.tile.openstreetmap.fr/hot/{z}/{x}/{y}.png');
+    let satellite = false;
+    function toggleMap() {
+      satellite ? (map.removeLayer(satLayer), darkLayer.addTo(map)) : (map.removeLayer(darkLayer), satLayer.addTo(map));
+      satellite = !satellite;
+    }
+
+    // ================= GLOBAL STATS =================
+    let totalCVEs = 0, criticalCVEs = 0, cveSeverityCount = {};
+    function updateStats(severity, latestId) {
+      totalCVEs++;
+      if (severity === "CRITICAL") criticalCVEs++;
+      cveSeverityCount[severity] = (cveSeverityCount[severity] || 0) + 1;
+      document.getElementById("totalAttacks").textContent = totalCVEs;
+      document.getElementById("criticalPercent").textContent = ((criticalCVEs / totalCVEs) * 100).toFixed(1) + "%";
+      document.getElementById("topTarget").textContent = latestId;
+      updateCharts();
+    }
+
+    // ================= TABLE =================
+    function addRow(source, id, desc, severity, date) {
+      const row = document.createElement("tr");
+      row.innerHTML = `
+        <td>${source}</td>
+        <td><a href="#" onclick="showModal('${id}','${severity}','${date}','${desc.replace(/'/g,"")}')">${id}</a></td>
+        <td>${desc.substring(0,40)}...</td>
+        <td>${severity}</td>
+        <td>${new Date(date).toLocaleString()}</td>
+      `;
+      document.querySelector("#attackTable tbody").prepend(row);
+      updateStats(severity, id);
+    }
+
+    // ================= CVE MODAL =================
+    function showModal(id, severity, date, desc) {
+      document.getElementById("modalId").textContent = id;
+      document.getElementById("modalDesc").textContent = desc;
+      document.getElementById("modalSeverity").textContent = severity;
+      document.getElementById("modalDate").textContent = new Date(date).toLocaleString();
+      document.getElementById("cveModal").style.display = "block";
+    }
+    function closeModal() { document.getElementById("cveModal").style.display = "none"; }
+
+    // ================= CHART =================
+    const cveSeverityChart = new Chart(document.getElementById('cveSeverityChart'), {
+      type: 'doughnut',
+      data: { labels: [], datasets: [{ data: [], backgroundColor: ['#ff0000','#ff6600','#ffcc00','#00aaff'] }] },
+      options: { plugins: { legend: { labels: { color: '#fff' } } } }
+    });
+
+    function updateCharts() {
+      cveSeverityChart.data.labels = Object.keys(cveSeverityCount);
+      cveSeverityChart.data.datasets[0].data = Object.values(cveSeverityCount);
+      cveSeverityChart.update();
+    }
+    
+
+    // ================= FETCH DATA =================
+    async function fetchCVEData() {
+      try {
+        const res = await fetch("https://services.nvd.nist.gov/rest/json/cves/2.0?resultsPerPage=10");
+        const data = await res.json();
+        if (data.vulnerabilities) {
+          data.vulnerabilities.forEach(vul => {
+            const cve = vul.cve;
+            const id = cve.id;
+            const desc = cve.descriptions[0]?.value || "No description";
+            const severity = cve.metrics?.cvssMetricV31?.[0]?.cvssData?.baseSeverity || "LOW";
+            const date = cve.published;
+            addRow("NVD", id, desc, severity, date);
+            const list = document.getElementById("recentCves");
+            const li = document.createElement("li");
+            li.innerHTML = <a href="#" onclick="showModal('${id}','${severity}','${date}','${desc.replace(/'/g,"")}')">${id}</a> - ${desc};
+            list.appendChild(li);
+          });
+        }
+      } catch (err) { console.error("Error fetching CVE:", err); }
+    }
+
+    async function fetchMITRECVE() {
+      try {
+        const res = await fetch("https://cveawg.mitre.org/api/cve/CVE-2025-0001");
+        const data = await res.json();
+        const id = data.cveMetadata.cveId;
+        const desc = data.containers.cna.descriptions[0].value;
+        const date = data.cveMetadata.datePublished;
+        addRow("MITRE", id, desc, "N/A", date);
+        const list = document.getElementById("recentCves");
+        const li = document.createElement("li");
+        li.innerHTML = <a href="#" onclick="showModal('${id}','N/A','${date}','${desc.replace(/'/g,"")}')">${id}</a> - ${desc};
+        list.appendChild(li);
+      } catch (err) { console.error("Error fetching MITRE CVE:", err); }
+    }
+
+    // ================= INIT =================
+    fetchCVEData();
+    fetchMITRECVE();
+    setInterval(fetchCVEData, 60000); // refresh every 60s
+    setInterval(()=>{ document.getElementById("lastUpdate").textContent=new Date().toLocaleTimeString(); },1000);
+  </script>
+</body>
+</html>
